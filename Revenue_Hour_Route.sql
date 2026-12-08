@@ -1,65 +1,133 @@
-SELECT DISTINCT TOP 20 
-   "New View"."Month" AS C2,
-   "New View"."Route Short Name" AS C4,
-   "New View"."Direction" AS C6,
-   "New View"."Revenue Hours" AS C8
+SELECT
+    daily.SeasonYear AS "Season Year",
+    daily.SeasonNumber AS "Season Number",
+    CASE daily.SeasonNumber
+        WHEN 1 THEN 'Winter'
+        WHEN 2 THEN 'Spring'
+        WHEN 3 THEN 'Summer'
+        WHEN 4 THEN 'Fall'
+    END AS "Season",
+    daily.RouteShortName AS "Route Short Name",
+    MAX(daily.RouteName) AS "Route Name",
+
+    ROUND(SUM(daily.DailyRevenueHours), 2)
+        AS "TotalSeasonalRevenueHours",
+
+    ROUND(AVG(CASE
+        WHEN daily.DayType = 'Weekday' THEN daily.DailyRevenueHours
+    END), 2) AS "AverageDailyRevenueHoursWeekday",
+
+    ROUND(AVG(CASE
+        WHEN daily.DayType = 'Saturday' THEN daily.DailyRevenueHours
+    END), 2) AS "AverageDailyRevenueHoursSaturday",
+
+    ROUND(AVG(CASE
+        WHEN daily.DayType = 'Sunday' THEN daily.DailyRevenueHours
+    END), 2) AS "AverageDailyRevenueHoursSunday",
+
+    SUM(daily.DailyTripCount) AS "Total Trip Count",
+    SUM(daily.DailyTripsWithValidDuration) AS "Trips With Valid Duration",
+
+    COUNT(CASE
+        WHEN daily.DayType = 'Weekday'
+            AND daily.DailyRevenueHours IS NOT NULL THEN 1
+    END) AS "Weekday Service Days With Valid Hours",
+
+    COUNT(CASE
+        WHEN daily.DayType = 'Saturday'
+            AND daily.DailyRevenueHours IS NOT NULL THEN 1
+    END) AS "Saturday Service Days With Valid Hours",
+
+    COUNT(CASE
+        WHEN daily.DayType = 'Sunday'
+            AND daily.DailyRevenueHours IS NOT NULL THEN 1
+    END) AS "Sunday Service Days With Valid Hours"
+
 FROM (
-   SELECT
-    dd.Month AS "Month Number",
-    dd.MonthName AS "Month",
+    SELECT
+        trips.ServiceDate,
+        trips.SeasonYear,
+        trips.SeasonNumber,
+        trips.DayType,
+        trips.RouteShortName,
+        MAX(trips.RouteName) AS RouteName,
+        SUM(trips.RevenueSeconds) / 3600.0 AS DailyRevenueHours,
+        COUNT(DISTINCT trips.WorkItemKey) AS DailyTripCount,
+        COUNT(DISTINCT CASE
+            WHEN trips.RevenueSeconds IS NOT NULL THEN trips.WorkItemKey
+        END) AS DailyTripsWithValidDuration
 
-    r.RouteShortName AS "Route Short Name",
-    r.RouteName AS "Route Name",
+    FROM (
+        SELECT
+            CAST(dd.FullDate AS DATE) AS ServiceDate,
 
-    d.DirectionName AS "Direction",
+            CASE
+                WHEN dd.Month = 12 THEN dd.Year + 1
+                ELSE dd.Year
+            END AS SeasonYear,
 
-    SUM(
-        DATEDIFF(mi, wic.StartDate, wic.EndDate)
-    ) / 60.0 AS "Revenue Hours",
+            CASE
+                WHEN dd.Month IN (12, 1, 2) THEN 1
+                WHEN dd.Month IN (3, 4, 5) THEN 2
+                WHEN dd.Month IN (6, 7, 8) THEN 3
+                WHEN dd.Month IN (9, 10, 11) THEN 4
+            END AS SeasonNumber,
 
-    COUNT(*) AS "Trip Count"
+            CASE
+                WHEN dd.DayName IN (
+                    'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'
+                ) THEN 'Weekday'
+                WHEN dd.DayName = 'Saturday' THEN 'Saturday'
+                WHEN dd.DayName = 'Sunday' THEN 'Sunday'
+            END AS DayType,
 
-FROM DateDimension dd
+            r.RouteShortName,
+            r.RouteName,
+            wi.WorkItemKey,
 
-INNER JOIN sch_WorkItem wi
-    ON wi.ScheduledDateKey = dd.DateDimensionKey
+            CASE
+                WHEN wic.EndDate > wic.StartDate THEN
+                    CAST(
+                        DATEDIFF(SECOND, wic.StartDate, wic.EndDate)
+                        AS DECIMAL(18, 4)
+                    )
+            END AS RevenueSeconds
 
-INNER JOIN sch_WorkItemCompleted wic
-    ON wic.WorkItemKey = wi.WorkItemKey
+        FROM DateDimension dd
 
-INNER JOIN sch_Route r
-    ON r.RouteKey = wi.RouteKey
+        INNER JOIN sch_WorkItem wi
+            ON wi.ScheduledDateKey = dd.DateDimensionKey
 
-LEFT JOIN sch_Pattern pa
-    ON pa.PatternKey = wic.PatternKey
+        INNER JOIN sch_WorkItemCompleted wic
+            ON wic.WorkItemKey = wi.WorkItemKey
 
-LEFT JOIN sch_Direction d
-    ON d.DirectionKey = pa.DirectionKey
+        INNER JOIN sch_Route r
+            ON r.RouteKey = wi.RouteKey
 
-INNER JOIN BlockItemType blit
-    ON blit.BlockItemTypeKey = wi.BlockItemTypeKey
+        INNER JOIN BlockItemType blit
+            ON blit.BlockItemTypeKey = wi.BlockItemTypeKey
 
-WHERE
-    dd.FullDate >= CAST('2026-01-01' AS DATETIME)
-    AND dd.FullDate < CAST('2027-01-01' AS DATETIME)
+        WHERE dd.FullDate >= CAST('2026-01-01' AS DATETIME)
+            AND dd.FullDate < CAST('2027-01-01' AS DATETIME)
+            AND blit.BlockItemTypeCode = 2
+            AND r.RouteShortName IN (
+                '1', '2x', '10', '123', '123s', '170',
+                '2', '20', '225', '240', '25',
+                '26', '26s', '27', '3', '40', '27x',
+                '41', '42', '47', '48', '50', '240x',
+                '60', '61', '64', '65', '66', '67', '68'
+            )
+    ) trips
 
-    AND blit.BlockItemTypeCode = 2
-
-    AND r.RouteShortName IN (
-        '1','10','123','123s','170','2','20','225','240',
-        '25','26','26s','27','3','40','41','42',
-        '47','48','50','64','65','67','68'
-    )
-
-
-    AND wic.StartDate IS NOT NULL
-    AND wic.EndDate IS NOT NULL
+    GROUP BY
+        trips.ServiceDate,
+        trips.SeasonYear,
+        trips.SeasonNumber,
+        trips.DayType,
+        trips.RouteShortName
+) daily
 
 GROUP BY
-    dd.Month,
-    dd.MonthName,
-    r.RouteShortName,
-    r.RouteName,
-    d.DirectionName
-
-) AS "New View"
+    daily.SeasonYear,
+    daily.SeasonNumber,
+    daily.RouteShortName
